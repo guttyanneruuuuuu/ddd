@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="theme-color" content="#0b1020" />
+<title>Orb Clash — 3D Tap Arena</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg" />
+<link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+<div id="orientation-warn">
+  <div class="rot-icon">⟳</div>
+  <div>横画面でプレイしてください</div>
+</div>
+
+<!-- ========== Main Menu ========== -->
+<div id="screen-menu" class="screen active">
+  <div class="title-wrap">
+    <h1 class="game-title">ORB CLASH</h1>
+    <div class="subtitle">3D Tap Arena</div>
+  </div>
+  <div class="menu-buttons">
+    <button class="btn btn-primary" data-action="quickplay">クイック対戦 (vs AI)</button>
+    <button class="btn" data-action="create-room">部屋を作る</button>
+    <button class="btn" data-action="join-room">部屋に参加</button>
+    <button class="btn btn-ghost" data-action="howto">遊び方</button>
+  </div>
+  <div class="version">v1.0 · PDCA1</div>
+</div>
+
+<!-- ========== Mode Select ========== -->
+<div id="screen-mode" class="screen">
+  <button class="back-btn" data-action="back-menu">←</button>
+  <h2 class="screen-title">モードを選ぶ</h2>
+  <div class="mode-grid">
+    <button class="mode-card" data-mode="1v1"><div class="mode-num">1v1</div><div class="mode-desc">タイマン</div></button>
+    <button class="mode-card" data-mode="ffa6"><div class="mode-num">6P</div><div class="mode-desc">バトロワ</div></button>
+    <button class="mode-card" data-mode="3v3"><div class="mode-num">3v3</div><div class="mode-desc">チーム戦</div></button>
+    <button class="mode-card" data-mode="1v1ai"><div class="mode-num">AI</div><div class="mode-desc">CPU 練習</div></button>
+  </div>
+</div>
+
+<!-- ========== Room Lobby ========== -->
+<div id="screen-room" class="screen">
+  <button class="back-btn" data-action="back-menu">←</button>
+  <h2 class="screen-title">ルーム</h2>
+  <div class="room-info">
+    <div class="room-code-label">ルームコード</div>
+    <div id="room-code" class="room-code">------</div>
+    <button class="btn btn-small" id="copy-code">コードをコピー</button>
+  </div>
+  <div class="players-list" id="players-list"></div>
+  <button class="btn btn-primary" id="start-match">ゲーム開始</button>
+</div>
+
+<!-- ========== Join Room ========== -->
+<div id="screen-join" class="screen">
+  <button class="back-btn" data-action="back-menu">←</button>
+  <h2 class="screen-title">部屋に参加</h2>
+  <input id="join-code-input" class="code-input" maxlength="6" placeholder="コード入力" />
+  <button class="btn btn-primary" id="do-join">参加する</button>
+</div>
+
+<!-- ========== HowTo ========== -->
+<div id="screen-howto" class="screen">
+  <button class="back-btn" data-action="back-menu">←</button>
+  <h2 class="screen-title">遊び方</h2>
+  <div class="howto">
+    <div class="howto-row"><b>👆 タップ移動</b><span>画面のタップした地点へ進む</span></div>
+    <div class="howto-row"><b>↔ ドラッグで照準</b><span>右側ドラッグで攻撃方向</span></div>
+    <div class="howto-row"><b>離して発射</b><span>長く引くほど強力</span></div>
+    <div class="howto-row"><b>ダブルタップ</b><span>ダッシュ回避</span></div>
+    <div class="howto-row"><b>勝利条件</b><span>相手をアリーナから落とすか HP を削る</span></div>
+  </div>
+</div>
+
+<!-- ========== Game ========== -->
+<div id="screen-game" class="screen">
+  <canvas id="gameCanvas"></canvas>
+  <div id="hud">
+    <div class="hud-top">
+      <div class="hud-timer"><span id="hud-time">2:00</span></div>
+      <div class="hud-score">
+        <div class="score-self"><span class="lbl">YOU</span><b id="score-self">0</b></div>
+        <div class="score-vs">VS</div>
+        <div class="score-enemy"><b id="score-enemy">0</b><span class="lbl">CPU</span></div>
+      </div>
+    </div>
+    <div class="hud-hpbar"><div class="hp-fill" id="hp-self"></div></div>
+    <div class="hud-charge"><div class="charge-fill" id="charge-fill"></div></div>
+    <div class="hud-help" id="hud-help">タップで移動 / 右ドラッグで照準</div>
+  </div>
+  <button class="pause-btn" id="pause-btn">⏸</button>
+</div>
+
+<!-- ========== Pause ========== -->
+<div id="screen-pause" class="screen overlay">
+  <div class="pause-card">
+    <h2>一時停止</h2>
+    <button class="btn btn-primary" id="resume-btn">続ける</button>
+    <button class="btn" id="quit-btn">メニューへ</button>
+  </div>
+</div>
+
+<!-- ========== Result ========== -->
+<div id="screen-result" class="screen overlay">
+  <div class="result-card">
+    <div id="result-title" class="result-title">VICTORY</div>
+    <div class="result-stats">
+      <div><span>あなた</span><b id="res-self">0</b></div>
+      <div><span>相手</span><b id="res-enemy">0</b></div>
+    </div>
+    <button class="btn btn-primary" id="rematch-btn">もう一回！</button>
+    <button class="btn" id="result-menu-btn">メニュー</button>
+  </div>
+</div>
+
+<!-- Three.js + game scripts -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+<script src="js/input.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/net.js"></script>
+<script src="js/game.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>
