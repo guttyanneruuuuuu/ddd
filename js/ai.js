@@ -40,17 +40,23 @@ const AI = (() => {
     bot.input.moveDir.z = moveZ/mag;
     bot.input.wantsMove = true;
 
-    // Fire timing
+    // Fire timing — with intentional inaccuracy so AI is beatable
     bot._fireCD = (bot._fireCD || 0) - dt;
-    if (bot._fireCD <= 0 && dist < 14){
-      // Lead target slightly
-      const lead = 0.25;
+    if (bot._fireCD <= 0 && dist < 13){
+      // Lead target with imperfect prediction
+      const lead = 0.18 + Math.random()*0.14;
       const tx = target.pos.x + (target.vel?target.vel.x*lead:0);
       const tz = target.pos.z + (target.vel?target.vel.z*lead:0);
-      const ax = tx - bot.pos.x, az = tz - bot.pos.z;
+      let ax = tx - bot.pos.x, az = tz - bot.pos.z;
       const am = Math.hypot(ax,az)||1;
-      bot.input.fire = { dx: ax/am, dz: az/am, power: 0.6 + Math.random()*0.4 };
-      bot._fireCD = 0.9 + Math.random()*0.7;
+      ax /= am; az /= am;
+      // Add random aim noise (~8°)
+      const noise = (Math.random()-0.5) * 0.28;
+      const ca = Math.cos(noise), sa = Math.sin(noise);
+      const nx = ax*ca - az*sa;
+      const nz = ax*sa + az*ca;
+      bot.input.fire = { dx: nx, dz: nz, power: 0.55 + Math.random()*0.35 };
+      bot._fireCD = 1.0 + Math.random()*0.9;
     }
 
     // Dash to evade if shot near

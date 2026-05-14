@@ -25,6 +25,12 @@ const Game = (() => {
   let cameraTarget = new THREE.Vector3();
   let cameraOffset = new THREE.Vector3(0, 16, 12);
   let shakeAmount = 0;
+  // Networking
+  let netRole = 'solo'; // 'solo' | 'host' | 'client'
+  let netCfg = null;
+  let pendingRemoteInputs = new Map(); // peerId -> latest input
+  let stateAccum = 0;
+  const STATE_HZ = 15;
 
   // ----- Setup -----
   function init(c){
@@ -99,12 +105,27 @@ const Game = (() => {
     ring.position.y = 0.05;
     scene.add(ring);
 
+    // Inner ring decoration
+    const ring2Geo = new THREE.TorusGeometry(arenaRadius*0.6, 0.05, 8, 64);
+    const ring2Mat = new THREE.MeshBasicMaterial({ color: 0x7fc6ff, transparent:true, opacity:0.35 });
+    const ring2 = new THREE.Mesh(ring2Geo, ring2Mat);
+    ring2.rotation.x = Math.PI/2;
+    ring2.position.y = 0.04;
+    scene.add(ring2);
+
     // Center decal
     const centerGeo = new THREE.RingGeometry(0.8, 2.0, 32);
     const centerMat = new THREE.MeshBasicMaterial({ color: 0x7fc6ff, transparent:true, opacity:0.35, side:THREE.DoubleSide });
     const center = new THREE.Mesh(centerGeo, centerMat);
     center.rotation.x = -Math.PI/2; center.position.y = 0.02;
     scene.add(center);
+
+    // Edge danger zone (radial gradient ring near edge)
+    const edgeGeo = new THREE.RingGeometry(arenaRadius*0.82, arenaRadius*0.98, 64);
+    const edgeMat = new THREE.MeshBasicMaterial({ color: 0xff7a8a, transparent:true, opacity:0.12, side:THREE.DoubleSide });
+    const edge = new THREE.Mesh(edgeGeo, edgeMat);
+    edge.rotation.x = -Math.PI/2; edge.position.y = 0.025;
+    scene.add(edge);
   }
 
   function addBackdropParticles(){
@@ -159,9 +180,14 @@ const Game = (() => {
     group.add(ring);
     scene.add(group);
 
+    // Name sprite (canvas texture)
+    const nameSprite = makeNameSprite(opts.name || 'P', opts.local);
+    nameSprite.position.set(0, 1.4, 0);
+    group.add(nameSprite);
+
     return {
       id: opts.id, name: opts.name || 'P', team: opts.team||0,
-      color, group, orb, shell,
+      color, group, orb, shell, nameSprite,
       pos: new THREE.Vector3(opts.x||0, 0.6, opts.z||0),
       vel: new THREE.Vector3(),
       hp: 100, maxHp: 100,
@@ -176,7 +202,42 @@ const Game = (() => {
     };
   }
 
-  function placePlayers(modeKey){
+  function makeNameSprite(name, isLocal){
+    const c = document.createElement('canvas');
+    c.width = 256; c.height = 64;
+    const ctx = c.getContext('2d');
+    ctx.font = 'bold 32px -apple-system,sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const grad = ctx.createLinearGradient(0,0,0,64);
+    grad.addColorStop(0, 'rgba(20,25,55,0.85)');
+    grad.addColorStop(1, 'rgba(20,25,55,0.6)');
+    ctx.fillStyle = grad;
+    roundRect(ctx, 28, 12, 200, 40, 12);
+    ctx.fill();
+    ctx.strokeStyle = isLocal ? '#ffb86b' : 'rgba(255,255,255,0.3)';
+    ctx.lineWidth = 2;
+    roundRect(ctx, 28, 12, 200, 40, 12);
+    ctx.stroke();
+    ctx.fillStyle = isLocal ? '#ffb86b' : '#f4f1ea';
+    ctx.fillText(name.slice(0,10), 128, 32);
+    const tex = new THREE.CanvasTexture(c);
+    tex.minFilter = THREE.LinearFilter;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent:true, depthTest:false, depthWrite:false });
+    const s = new THREE.Sprite(mat);
+    s.scale.set(2.2, 0.55, 1);
+    s.renderOrder = 999;
+    return s;
+  }
+  function roundRect(ctx,x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+    ctx.lineTo(x+w,y+h-r); ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+    ctx.lineTo(x+r,y+h); ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+    ctx.lineTo(x,y+r); ctx.quadraticCurveTo(x,y,x+r,y);
+    ctx.closePath();
+  }
+
+  function placePlayers(modeKey, netCfg){
     players.forEach(p=>scene.remove(p.group));
     players = [];
     mode = modeKey;
@@ -187,25 +248,36 @@ const Game = (() => {
     let count = 2;
     if (modeKey === 'ffa6') count = 6;
     if (modeKey === '3v3') count = 6;
+    if (modeKey === 'duel'){ count = 2; matchTime = 60; } else { matchTime = 120; }
+
+    // netCfg: { humans:[{slot,id,name}], myId, isHost } — humans are real players
+    const humanSlots = new Map();
+    if (netCfg && netCfg.humans){
+      netCfg.humans.forEach(h => humanSlots.set(h.slot, h));
+    }
 
     for (let i=0;i<count;i++){
       const angle = (i / count) * Math.PI * 2;
       const r = arenaRadius * 0.65;
+      const human = humanSlots.get(i);
+      const isMe = !netCfg || (human && human.id === netCfg.myId) || (!netCfg && i===0);
+      const isHuman = !!human;
       const p = createPlayer({
-        id: i===0 ? 'self' : ('bot'+i),
-        name: i===0 ? 'YOU' : ('CPU'+i),
+        id: human ? human.id : ('bot'+i),
+        name: human ? human.name : (i===0 && !netCfg ? 'YOU' : ('CPU'+i)),
         team: teams ? (i<3?0:1) : i,
         x: Math.cos(angle)*r,
         z: Math.sin(angle)*r,
         color: teams ? (i<3?0xffb86b:0x7fc6ff) : palette[i%palette.length],
-        local: i===0,
-        ai: i!==0,
+        local: isMe,
+        ai: !isHuman,
       });
+      p.slot = i;
       p.pos.y = 0.6;
       p.group.position.copy(p.pos);
       players.push(p);
     }
-    local = players[0];
+    local = players.find(p=>p.isLocal) || players[0];
   }
 
   // ----- Bullets -----
@@ -226,6 +298,16 @@ const Game = (() => {
       radius: sz
     });
     SFX.shoot(power);
+  }
+
+  // ----- Trail (small fading particle behind bullets/dashes) -----
+  function spawnTrail(pos, color, radius){
+    const geo = new THREE.SphereGeometry(Math.max(0.08, radius*0.7), 6, 6);
+    const mat = new THREE.MeshBasicMaterial({ color, transparent:true, opacity:0.7 });
+    const m = new THREE.Mesh(geo, mat);
+    m.position.copy(pos);
+    scene.add(m);
+    particles.push({ mesh:m, vel:new THREE.Vector3(0,0.2,0), life:0.35, max:0.5 });
   }
 
   // ----- Particles (impact bursts) -----
@@ -250,7 +332,33 @@ const Game = (() => {
 
   // ----- Step -----
   function step(dt){
-    // Local input
+    // Countdown freeze: tick down but disable inputs/AI/bullets
+    if (introT > 0){
+      introT -= dt;
+      // still animate players visually
+      players.forEach(p=>{
+        p.group.position.copy(p.pos);
+        p.orb.rotation.y += dt*1.5;
+        p.shell.rotation.y -= dt*0.8;
+      });
+      updateCamera(dt);
+      UI && UI.updateHud && UI.updateHud(getHudState());
+      return;
+    }
+
+    // CLIENT MODE: just interpolate received state and gather local input to send
+    if (netRole === 'client'){
+      gatherLocalInputForSend();
+      interpolateClientPlayers(dt);
+      // bullets/particles are spawned by visual events from snapshots; just animate particles
+      animateParticlesOnly(dt);
+      updateCamera(dt);
+      timeLeft = clientTimeLeft;
+      UI && UI.updateHud && UI.updateHud(getHudState());
+      return;
+    }
+
+    // Local input (host or solo)
     if (local && local.alive){
       // tap → world target
       const t = Input.consumeMoveTarget();
@@ -273,15 +381,58 @@ const Game = (() => {
       }
       // dash
       if (Input.consumeDash() && local.dashCD<=0){
-        const d = local.moveTarget ? new THREE.Vector3().subVectors(local.moveTarget, local.pos) : new THREE.Vector3(0,0,-1);
+        let d;
+        if (local.moveTarget){
+          d = new THREE.Vector3().subVectors(local.moveTarget, local.pos);
+        } else if (local.vel.lengthSq() > 0.1){
+          d = new THREE.Vector3(local.vel.x, 0, local.vel.z);
+        } else {
+          d = new THREE.Vector3(0,0,-1);
+        }
         d.y = 0;
         if (d.lengthSq()<0.01) d.set(0,0,-1);
         d.normalize();
         local.vel.add(d.multiplyScalar(14));
+        // burst trail for visibility
+        for (let k=0;k<6;k++) spawnTrail(local.pos.clone(), local.color, 0.4);
         local.dashCD = 1.2;
         SFX.dash();
         burst(local.pos.clone(), local.color, 10);
       }
+    }
+
+    // Apply remote inputs (host mode)
+    if (netRole === 'host'){
+      players.forEach(p => {
+        if (!p.alive || p.isLocal || p.isAI) return;
+        const inp = pendingRemoteInputs.get(p.id);
+        if (!inp) return;
+        if (inp.moveTarget){
+          // Clamp to arena
+          const tx = inp.moveTarget.x, tz = inp.moveTarget.z;
+          const r = Math.hypot(tx,tz);
+          const cx = r > arenaRadius*0.95 ? tx/r*arenaRadius*0.95 : tx;
+          const cz = r > arenaRadius*0.95 ? tz/r*arenaRadius*0.95 : tz;
+          p.moveTarget = new THREE.Vector3(cx, 0.6, cz);
+          inp.moveTarget = null;
+        }
+        if (inp.fire && p.fireCD<=0){
+          const d = new THREE.Vector3(inp.fire.dx, 0, inp.fire.dz);
+          if (d.lengthSq() > 0){
+            d.normalize();
+            spawnBullet(p, d, Math.max(0.2, Math.min(1, inp.fire.power||0.6)));
+            p.fireCD = 0.35;
+          }
+          inp.fire = null;
+        }
+        if (inp.dash && p.dashCD<=0){
+          const d = p.moveTarget ? new THREE.Vector3().subVectors(p.moveTarget, p.pos) : new THREE.Vector3(0,0,-1);
+          d.y=0; if (d.lengthSq()<0.01) d.set(0,0,-1); d.normalize();
+          p.vel.add(d.multiplyScalar(14));
+          p.dashCD = 1.2;
+          inp.dash = false;
+        }
+      });
     }
 
     // AI
@@ -352,16 +503,39 @@ const Game = (() => {
         const dz = p.moveTarget.z - p.pos.z;
         const d = Math.hypot(dx,dz);
         if (d > 0.15){
-          const sp = 6.5; // base speed
+          const sp = 7.0; // base speed (slightly faster - feels snappier)
           const ax = (dx/d)*sp, az = (dz/d)*sp;
-          p.vel.x += (ax - p.vel.x) * Math.min(1, dt*6);
-          p.vel.z += (az - p.vel.z) * Math.min(1, dt*6);
+          p.vel.x += (ax - p.vel.x) * Math.min(1, dt*6.5);
+          p.vel.z += (az - p.vel.z) * Math.min(1, dt*6.5);
         } else {
           p.moveTarget = null;
           p.vel.x *= 0.85; p.vel.z *= 0.85;
         }
       } else {
         p.vel.x *= 0.9; p.vel.z *= 0.9;
+      }
+
+      // Player-player collision (soft repulsion)
+      players.forEach(q => {
+        if (q===p || !q.alive) return;
+        const dx = p.pos.x - q.pos.x, dz = p.pos.z - q.pos.z;
+        const d2 = dx*dx + dz*dz;
+        const minD = 1.4;
+        if (d2 < minD*minD && d2 > 1e-4){
+          const d = Math.sqrt(d2);
+          const overlap = (minD - d) * 0.5;
+          const nx = dx/d, nz = dz/d;
+          p.pos.x += nx * overlap; p.pos.z += nz * overlap;
+          p.vel.x += nx * 1.5; p.vel.z += nz * 1.5;
+        }
+      });
+
+      // Movement trail
+      p._trailT = (p._trailT||0) + dt;
+      const speed = Math.hypot(p.vel.x, p.vel.z);
+      if (speed > 4 && p._trailT > 0.06){
+        p._trailT = 0;
+        spawnTrail(p.pos.clone(), p.color, 0.35);
       }
 
       // Integrate
@@ -400,6 +574,12 @@ const Game = (() => {
       b.mesh.position.x += b.vel.x*dt;
       b.mesh.position.z += b.vel.z*dt;
       b.life -= dt;
+      // Trail
+      b._trailT = (b._trailT||0) + dt;
+      if (b._trailT > 0.03){
+        b._trailT = 0;
+        spawnTrail(b.mesh.position, b.owner.color, b.radius);
+      }
       // Collide with players
       let hit = false;
       for (const p of players){
@@ -414,6 +594,7 @@ const Game = (() => {
           burst(b.mesh.position.clone(), p.color, 12);
           SFX.hit();
           if (p.isLocal) shake(0.25);
+          if (b.owner.isLocal) shake(0.08);
           if (p.hp <= 0){ p.hp = 0; onKO(p, b.owner); }
           hit = true; break;
         }
@@ -471,9 +652,6 @@ const Game = (() => {
   }
 
   function getHudState(){
-    const enemyHp = teams
-      ? avgTeamHp(1)
-      : (players.find(p => p!==local && p.alive) || players[1]).hp;
     const enemyName = teams ? 'TEAM B' : (mode==='ffa6' ? 'ALIVE' : 'CPU');
     let selfScore = local ? local.kills : 0;
     let enemyScore = 0;
@@ -489,6 +667,10 @@ const Game = (() => {
       timeLeft, hp: local?local.hp:0, maxHp: local?local.maxHp:100,
       selfScore, enemyScore, enemyName,
       charge: Input.getCharge(),
+      stocks: local ? local.stocks : 0,
+      dashReady: local ? local.dashCD <= 0 : false,
+      lblSelf: local ? local.name : 'YOU',
+      lblEnemy: enemyName,
     };
   }
   function avgTeamHp(t){
@@ -505,6 +687,15 @@ const Game = (() => {
     if (p.isLocal) shake(0.5);
     p.stocks -= 1;
     if (killer){ killer.kills += 1; }
+    // Kill feed
+    if (UI && UI.killFeed){
+      const killerName = killer ? killer.name : 'OUT';
+      UI.killFeed(`${killerName} → ${p.name}`);
+    }
+    if (UI && UI.bigText){
+      if (killer && killer.isLocal) UI.bigText('KO!');
+      else if (p.isLocal) UI.bigText('やられた...');
+    }
     if (p.stocks > 0){
       p.respawnT = 1.6;
       p.group.visible = false;
@@ -536,8 +727,8 @@ const Game = (() => {
     burst(p.pos.clone(), p.color, 16);
   }
   function checkEnd(){
-    // 1v1 / 1v1ai: someone has 0 stocks → end
-    if (mode==='1v1' || mode==='1v1ai'){
+    // 1v1 / 1v1ai / duel: someone has 0 stocks → end
+    if (mode==='1v1' || mode==='1v1ai' || mode==='duel'){
       const dead = players.find(p=>p.stocks<=0);
       if (dead) finishMatch();
     } else if (mode==='ffa6'){
@@ -554,7 +745,7 @@ const Game = (() => {
     running = false;
     // Determine winner
     let result = 'draw';
-    if (mode==='1v1' || mode==='1v1ai'){
+    if (mode==='1v1' || mode==='1v1ai' || mode==='duel'){
       const me = local, enemy = players.find(p=>p!==local);
       if (me.stocks > enemy.stocks) result='win';
       else if (me.stocks < enemy.stocks) result='lose';
@@ -569,11 +760,154 @@ const Game = (() => {
       result = k0>k1?'win':(k0<k1?'lose':'draw');
     }
     if (result==='win') SFX.win(); else SFX.lose();
-    onEnd && onEnd({
+    const enemySum = teams
+      ? players.filter(p => p.team !== (local?local.team:0)).reduce((s,p)=>s+p.kills,0)
+      : players.filter(p=>p!==local).reduce((s,p)=>s+p.kills,0);
+    const payload = {
       result,
-      self: local.kills,
-      enemy: players.filter(p=>p!==local).reduce((s,p)=>s+p.kills,0)
+      self: local ? local.kills : 0,
+      enemy: enemySum
+    };
+    if (netRole === 'host'){
+      try { Net.sendState && Net.sendState({ end: payload }); } catch(e){}
+    }
+    onEnd && onEnd(payload);
+  }
+
+  // ===== Networking helpers =====
+  let clientTimeLeft = 120;
+  let clientSnapshots = []; // {t, players:[{slot,x,z,y,hp,alive,stocks,kills}], bullets:[{x,z,color}]}
+  let clientLastSpawnIds = new Set();
+
+  function gatherLocalInputForSend(){
+    if (!local) return;
+    // Queue local actions and send each frame at STATE_HZ
+    stateAccum += 1/60;
+    if (stateAccum < 1/STATE_HZ) {
+      // still pull events
+      const t = Input.consumeMoveTarget();
+      if (t){
+        const wp = screenToGround(t.sx, t.sy);
+        if (wp){ Net.sendInput({ moveTarget:{x:wp.x, z:wp.z} }); }
+      }
+      const f = Input.consumeFire();
+      if (f){
+        const dir = screenDragToWorldDir(f.dx, f.dy);
+        if (dir){ Net.sendInput({ fire:{ dx:dir.x, dz:dir.z, power:f.power } }); }
+      }
+      if (Input.consumeDash()){ Net.sendInput({ dash:true }); }
+      return;
+    }
+    stateAccum = 0;
+  }
+
+  function interpolateClientPlayers(dt){
+    // Snap to latest snapshot positions with smoothing
+    if (!clientSnapshots.length) return;
+    const snap = clientSnapshots[clientSnapshots.length-1];
+    snap.players.forEach(sp => {
+      const p = players[sp.slot];
+      if (!p) return;
+      const tx = sp.x, tz = sp.z, ty = sp.y;
+      p.pos.x += (tx - p.pos.x) * Math.min(1, dt*12);
+      p.pos.z += (tz - p.pos.z) * Math.min(1, dt*12);
+      p.pos.y += (ty - p.pos.y) * Math.min(1, dt*12);
+      p.hp = sp.hp; p.stocks = sp.stocks; p.kills = sp.kills;
+      const wasAlive = p.alive;
+      p.alive = sp.alive;
+      p.group.visible = sp.alive || (sp.y > -7);
+      p.group.position.copy(p.pos);
+      p.orb.rotation.x += dt*3; p.orb.rotation.y += dt*2;
+      p.shell.rotation.y -= dt*1.5;
+      if (wasAlive && !sp.alive){ burst(p.pos.clone(), p.color, 20); SFX.fall(); }
     });
+    // Render bullets from snapshot (simple replace)
+    const sb = snap.bullets || [];
+    while (bullets.length > sb.length){
+      const b = bullets.pop();
+      scene.remove(b.mesh); b.mesh.geometry.dispose(); b.mesh.material.dispose();
+    }
+    for (let i=0;i<sb.length;i++){
+      const bs = sb[i];
+      if (!bullets[i]){
+        const geo = new THREE.SphereGeometry(0.22, 10, 10);
+        const mat = new THREE.MeshStandardMaterial({ color: bs.color, emissive: bs.color, emissiveIntensity:0.9 });
+        const m = new THREE.Mesh(geo, mat);
+        scene.add(m);
+        bullets.push({ mesh:m });
+      }
+      const b = bullets[i];
+      b.mesh.position.x += (bs.x - b.mesh.position.x) * Math.min(1, dt*16);
+      b.mesh.position.z += (bs.z - b.mesh.position.z) * Math.min(1, dt*16);
+      b.mesh.position.y = 0.7;
+      b.mesh.material.color.setHex(bs.color);
+    }
+  }
+
+  function animateParticlesOnly(dt){
+    for (let i=particles.length-1;i>=0;i--){
+      const pa = particles[i];
+      pa.mesh.position.x += pa.vel.x*dt;
+      pa.mesh.position.y += pa.vel.y*dt;
+      pa.mesh.position.z += pa.vel.z*dt;
+      pa.vel.y -= 9.8*dt;
+      pa.life -= dt;
+      pa.mesh.material.opacity = Math.max(0, pa.life/pa.max);
+      if (pa.life<=0){
+        scene.remove(pa.mesh);
+        pa.mesh.geometry.dispose(); pa.mesh.material.dispose();
+        particles.splice(i,1);
+      }
+    }
+  }
+
+  function updateCamera(dt){
+    if (local) cameraTarget.lerp(local.pos, Math.min(1, dt*3.5));
+    camera.position.x += (cameraTarget.x*0.3 - camera.position.x) * Math.min(1, dt*2);
+    camera.position.y += (cameraOffset.y - camera.position.y) * Math.min(1, dt*2);
+    camera.position.z += (cameraTarget.z*0.3 + cameraOffset.z - camera.position.z) * Math.min(1, dt*2);
+    if (shakeAmount > 0.001){
+      camera.position.x += (Math.random()-0.5)*shakeAmount;
+      camera.position.y += (Math.random()-0.5)*shakeAmount;
+      shakeAmount *= 0.85;
+    }
+    camera.lookAt(cameraTarget.x, 0.5, cameraTarget.z);
+  }
+
+  function broadcastStateIfHost(dt){
+    if (netRole !== 'host') return;
+    stateAccum += dt;
+    if (stateAccum < 1/STATE_HZ) return;
+    stateAccum = 0;
+    const snap = {
+      time: timeLeft,
+      players: players.map(p => ({
+        slot: p.slot, x:p.pos.x, z:p.pos.z, y:p.pos.y,
+        hp:p.hp, alive:p.alive, stocks:p.stocks, kills:p.kills
+      })),
+      bullets: bullets.map(b => ({ x:b.mesh.position.x, z:b.mesh.position.z, color:b.owner.color }))
+    };
+    Net.sendState(snap);
+  }
+
+  function onNetState(payload){
+    if (payload.end){
+      // match ended
+      onEnd && onEnd(payload.end);
+      running = false;
+      return;
+    }
+    clientTimeLeft = payload.time;
+    clientSnapshots.push(payload);
+    if (clientSnapshots.length > 4) clientSnapshots.shift();
+  }
+
+  function onNetInput(peerId, input){
+    let cur = pendingRemoteInputs.get(peerId);
+    if (!cur){ cur = { moveTarget:null, fire:null, dash:false }; pendingRemoteInputs.set(peerId, cur); }
+    if (input.moveTarget) cur.moveTarget = input.moveTarget;
+    if (input.fire) cur.fire = input.fire;
+    if (input.dash) cur.dash = true;
   }
 
   // ----- Screen → world helpers -----
@@ -616,21 +950,47 @@ const Game = (() => {
     if (paused){ renderer.render(scene, camera); return; }
     const dt = Math.min(0.05, clock.getDelta());
     step(dt);
+    broadcastStateIfHost(dt);
     if (scene.userData.backdrop) scene.userData.backdrop.rotation.y += dt*0.02;
     renderer.render(scene, camera);
   }
 
   // ----- Public -----
-  function start(modeKey, endCb){
+  function start(modeKey, endCb, cfg){
     onEnd = endCb;
-    timeLeft = matchTime;
+    netCfg = cfg || null;
+    netRole = cfg ? cfg.role : 'solo';
+    pendingRemoteInputs = new Map();
+    clientSnapshots = [];
+    stateAccum = 0;
     bullets.forEach(b=>scene.remove(b.mesh)); bullets=[];
     particles.forEach(p=>scene.remove(p.mesh)); particles=[];
-    placePlayers(modeKey);
+    placePlayers(modeKey, cfg);
+    timeLeft = matchTime; // matchTime may be adjusted in placePlayers (duel)
     running = true; paused = false;
     clock.start();
     cameraTarget.copy(local.pos);
+    // Wire net callbacks
+    if (netRole === 'host'){
+      Net.onInput = onNetInput;
+    } else if (netRole === 'client'){
+      Net.onState = onNetState;
+    }
+    // Countdown intro
+    introSeq();
     loop();
+  }
+
+  // Countdown / "FIGHT" intro
+  let introT = 0;
+  function introSeq(){
+    introT = 3.2; // freeze a bit
+    if (UI && UI.bigText){
+      setTimeout(()=>UI.bigText('3'), 0);
+      setTimeout(()=>UI.bigText('2'), 700);
+      setTimeout(()=>UI.bigText('1'), 1400);
+      setTimeout(()=>UI.bigText('FIGHT!'), 2100);
+    }
   }
   function pause(){ paused = true; }
   function resume(){ paused = false; clock.getDelta(); }

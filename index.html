@@ -20,7 +20,11 @@
 <div id="screen-menu" class="screen active">
   <div class="title-wrap">
     <h1 class="game-title">ORB CLASH</h1>
-    <div class="subtitle">3D Tap Arena</div>
+    <div class="subtitle">3D · TAP · ARENA</div>
+  </div>
+  <div class="name-row">
+    <label>あなたの名前</label>
+    <input id="player-name" maxlength="10" placeholder="Player" />
   </div>
   <div class="menu-buttons">
     <button class="btn btn-primary" data-action="quickplay">クイック対戦 (vs AI)</button>
@@ -28,7 +32,7 @@
     <button class="btn" data-action="join-room">部屋に参加</button>
     <button class="btn btn-ghost" data-action="howto">遊び方</button>
   </div>
-  <div class="version">v1.0 · PDCA1</div>
+  <div class="version">v3.0</div>
 </div>
 
 <!-- ========== Mode Select ========== -->
@@ -36,10 +40,10 @@
   <button class="back-btn" data-action="back-menu">←</button>
   <h2 class="screen-title">モードを選ぶ</h2>
   <div class="mode-grid">
-    <button class="mode-card" data-mode="1v1"><div class="mode-num">1v1</div><div class="mode-desc">タイマン</div></button>
-    <button class="mode-card" data-mode="ffa6"><div class="mode-num">6P</div><div class="mode-desc">バトロワ</div></button>
-    <button class="mode-card" data-mode="3v3"><div class="mode-num">3v3</div><div class="mode-desc">チーム戦</div></button>
-    <button class="mode-card" data-mode="1v1ai"><div class="mode-num">AI</div><div class="mode-desc">CPU 練習</div></button>
+    <button class="mode-card" data-mode="1v1ai"><div class="mode-num">1v1</div><div class="mode-desc">vs AI · 練習</div></button>
+    <button class="mode-card" data-mode="ffa6"><div class="mode-num">6P</div><div class="mode-desc">バトロワ vs AI</div></button>
+    <button class="mode-card" data-mode="3v3"><div class="mode-num">3v3</div><div class="mode-desc">チーム戦 vs AI</div></button>
+    <button class="mode-card" data-mode="duel"><div class="mode-num">⚡</div><div class="mode-desc">高速 1v1</div></button>
   </div>
 </div>
 
@@ -80,18 +84,27 @@
 <!-- ========== Game ========== -->
 <div id="screen-game" class="screen">
   <canvas id="gameCanvas"></canvas>
+  <canvas id="overlay"></canvas>
   <div id="hud">
-    <div class="hud-top">
-      <div class="hud-timer"><span id="hud-time">2:00</span></div>
-      <div class="hud-score">
-        <div class="score-self"><span class="lbl">YOU</span><b id="score-self">0</b></div>
-        <div class="score-vs">VS</div>
-        <div class="score-enemy"><b id="score-enemy">0</b><span class="lbl">CPU</span></div>
-      </div>
+    <div class="hud-timer"><span id="hud-time">2:00</span></div>
+    <div class="hud-score">
+      <div class="score-self"><span class="lbl" id="lbl-self">YOU</span><b id="score-self">0</b></div>
+      <div class="score-vs">VS</div>
+      <div class="score-enemy"><b id="score-enemy">0</b><span class="lbl" id="lbl-enemy">CPU</span></div>
     </div>
-    <div class="hud-hpbar"><div class="hp-fill" id="hp-self"></div></div>
-    <div class="hud-charge"><div class="charge-fill" id="charge-fill"></div></div>
-    <div class="hud-help" id="hud-help">タップで移動 / 右ドラッグで照準</div>
+    <div class="hud-left">
+      <div class="hud-hp-label">HP</div>
+      <div class="hud-hpbar"><div class="hp-fill" id="hp-self"></div></div>
+      <div class="hud-stocks"><span id="stocks-self">●●●</span></div>
+    </div>
+    <div class="hud-right">
+      <div class="hud-charge-label">POWER</div>
+      <div class="hud-charge"><div class="charge-fill" id="charge-fill"></div></div>
+      <div class="hud-dash" id="dash-ready">DASH READY</div>
+    </div>
+    <div class="hud-help" id="hud-help">左タップ=移動 · 右ドラッグ=照準/発射 · ダブルタップ=ダッシュ</div>
+    <div class="hud-killfeed" id="kill-feed"></div>
+    <div class="hud-bigtext" id="big-text"></div>
   </div>
   <button class="pause-btn" id="pause-btn">⏸</button>
 </div>
